@@ -1,0 +1,166 @@
+{
+  "name": "Handset phone store backend",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "handset",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "80426752-fa91-4002-b942-c727c1e68975",
+      "name": "Store API",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        80
+      ],
+      "webhookId": "handset-api-0001"
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n// ===== EDIT THESE TWO LINES =====\nconst SECRET = 'k29dj3Hs8xQp7vLmZ4tR1wNb6yAe5Uc0';\nconst ADMIN_EMAIL = 'danishhhhhh0009@gmail.com';\n// ================================\nconst DELIVERY = 1;\nconst db = $getWorkflowStaticData('global');\ndb.users = db.users || {}; db.products = db.products || {}; db.orders = db.orders || {};\nconst b = $input.first().json.body || {};\nconst out = (response, notify) => [{ json: { response, notify: notify || '' } }];\nconst err = (m) => out({ ok: false, error: m });\nconst hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');\nconst sign = (p) => { const d = Buffer.from(JSON.stringify(p)).toString('base64url'); return d + '.' + crypto.createHmac('sha256', SECRET).update(d).digest('base64url'); };\nconst verify = (t) => { try { const [d, s] = String(t || '').split('.'); if (s !== crypto.createHmac('sha256', SECRET).update(d).digest('base64url')) return null; const p = JSON.parse(Buffer.from(d, 'base64url').toString()); return p.exp > Date.now() ? p : null; } catch (e) { return null; } };\nconst auth = verify(b.token);\nconst email = String(b.email || '').trim().toLowerCase();\nconst emailOk = /^\\S+@\\S+\\.\\S+$/.test(email);\nconst money = (n) => '$' + Number(n).toFixed(2);\nconst token = (role, e) => sign({ role, email: e, exp: Date.now() + 6 * 3600 * 1000 });\nconst pub = (p) => ({ id: p.id, name: p.name, price: p.price, desc: p.desc, image: p.image });\n\nswitch (b.action) {\n  case 'register': {\n    const name = String(b.name || '').trim(), phone = String(b.phone || '').trim(), pw = String(b.password || '');\n    if (!name || !emailOk) return err('Enter your name and a valid email.');\n    if (phone.replace(/\\D/g, '').length < 7) return err('Enter a valid phone number.');\n    if (pw.length < 8) return err('Password must be at least 8 characters.');\n    if (db.users[email] || email === ADMIN_EMAIL.toLowerCase()) return err('This email is already registered.');\n    const salt = crypto.randomBytes(16).toString('hex');\n    db.users[email] = { name, email, phone, salt, hash: hashPw(pw, salt) };\n    return out({ ok: true, token: token('user', email), me: { name, email, phone } });\n  }\n  case 'login': {\n    const u = db.users[email];\n    if (!u || hashPw(String(b.password || ''), u.salt) !== u.hash) return err('Email or password is wrong.');\n    return out({ ok: true, token: token('user', email), me: { name: u.name, email, phone: u.phone } });\n  }\n  case 'adminLogin': {\n    if (email !== ADMIN_EMAIL.toLowerCase()) return err('Admin email or password is wrong.');\n    const pw = String(b.password || '');\n    if (!db.admin) {\n      if (pw.length < 8) return err('First login: choose an admin password of 8+ characters.');\n      const salt = crypto.randomBytes(16).toString('hex');\n      db.admin = { salt, hash: hashPw(pw, salt) };\n    } else if (hashPw(pw, db.admin.salt) !== db.admin.hash) return err('Admin email or password is wrong.');\n    return out({ ok: true, token: token('admin', email) });\n  }\n  case 'products':\n    return out({ ok: true, products: Object.values(db.products).map(pub) });\n  case 'productAdd': {\n    if (!auth || auth.role !== 'admin') return err('Admin only.');\n    const name = String(b.name || '').trim(), price = Math.round(Number(b.price) * 100) / 100;\n    if (!name || !(price >= 0)) return err('Enter a name and a price in USD.');\n    const image = String(b.image || '');\n    if (image && (!image.startsWith('data:image/') || image.length > 250000)) return err('Photo is invalid or too large.');\n    const id = 'p' + Date.now();\n    db.products[id] = { id, name, price, desc: String(b.desc || '').slice(0, 300), image };\n    return out({ ok: true });\n  }\n  case 'productPrice': {\n    if (!auth || auth.role !== 'admin') return err('Admin only.');\n    const p = db.products[b.id], price = Math.round(Number(b.price) * 100) / 100;\n    if (!p || !(price >= 0)) return err('Product or price is invalid.');\n    p.price = price; return out({ ok: true });\n  }\n  case 'productDelete': {\n    if (!auth || auth.role !== 'admin') return err('Admin only.');\n    delete db.products[b.id]; return out({ ok: true });\n  }\n  case 'order': {\n    if (!auth || auth.role !== 'user') return err('Please log in again.');\n    const name = String(b.name || '').trim(), phone = String(b.phone || '').trim(), address = String(b.address || '').trim();\n    if (!name || !phone || !address) return err('Enter your name, phone and delivery address.');\n    const items = [];\n    for (const i of (b.items || [])) {\n      const p = db.products[i.id], qty = Math.floor(Number(i.qty));\n      if (p && qty >= 1 && qty <= 20) items.push({ id: p.id, name: p.name, price: p.price, qty });\n    }\n    if (!items.length) return err('Your cart is empty.');\n    const subtotal = Math.round(items.reduce((s, i) => s + i.price * i.qty, 0) * 100) / 100;\n    const id = 'o' + Date.now();\n    const o = { id, userEmail: auth.email, name, phone, address, items, subtotal, delivery: DELIVERY, total: subtotal + DELIVERY, status: 'new', createdAt: new Date().toISOString() };\n    db.orders[id] = o;\n    const text = 'NEW ORDER - please pack it\\n' + items.map(i => i.qty + ' x ' + i.name).join('\\n') + '\\nTotal ' + money(o.total) + ' (incl. ' + money(DELIVERY) + ' delivery)\\nName: ' + name + '\\nPhone: ' + phone + '\\nEmail: ' + auth.email + '\\nAddress: ' + address + '\\nOrder ID: ' + id;\n    return out({ ok: true, orderId: id, total: o.total, message: 'Order placed. The store will pack it now.' }, text);\n  }\n  case 'myOrders': {\n    if (!auth || auth.role !== 'user') return err('Please log in again.');\n    return out({ ok: true, orders: Object.values(db.orders).filter(o => o.userEmail === auth.email).map(o => ({ id: o.id, status: o.status, total: o.total, createdAt: o.createdAt })) });\n  }\n  case 'orders': {\n    if (!auth || auth.role !== 'admin') return err('Admin only.');\n    return out({ ok: true, orders: Object.values(db.orders).sort((a, c) => c.createdAt.localeCompare(a.createdAt)) });\n  }\n  case 'orderStatus': {\n    if (!auth || auth.role !== 'admin') return err('Admin only.');\n    const o = db.orders[b.id];\n    if (!o || !['packed', 'delivered'].includes(b.status)) return err('Order or status is invalid.');\n    o.status = b.status; return out({ ok: true });\n  }\n  default:\n    return err('Unknown action.');\n}"
+      },
+      "id": "0b7df2eb-74f2-4334-8879-9d931b68ecc5",
+      "name": "Store logic",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {}
+      },
+      "id": "ae191bda-a30d-42e9-bf39-ffe1d105b7df",
+      "name": "Reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !!$json.notify }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2809148c-358d-4319-8d95-fe1ea7b90ce7",
+      "name": "New order?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        0,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "danishhhhhh0009@gmail.com",
+        "toEmail": "danishhhhhh0009@gmail.com",
+        "subject": "New order - please pack it",
+        "emailFormat": "text",
+        "text": "={{ $json.notify }}",
+        "options": {}
+      },
+      "id": "64c10fe0-8fa6-40b5-9ce2-6b2bc4de68bf",
+      "name": "Email admin",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        160
+      ],
+      "webhookId": "d3832852-0463-4348-98ed-0071c689e994",
+      "credentials": {
+        "smtp": {
+          "id": "PEnRJ6PpSo3KEqVt",
+          "name": "SMTP account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Store API": {
+      "main": [
+        [
+          {
+            "node": "Store logic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store logic": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "New order?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New order?": {
+      "main": [
+        [
+          {
+            "node": "Email admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "d4a8da90-0e79-434d-b540-78ff19c3dfdd",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "46c38d0665e1fce7aad28b1e5c5031194228d6f684edb9f574886d1219617fb3"
+  },
+  "nodeGroups": [],
+  "id": "eLWdTul4CFAAPBom",
+  "tags": []
+}

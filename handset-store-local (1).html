@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handset — Phone Store</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f4;--sf:#fff;--ink:#14202b;--mute:#5d6b78;--line:#d5dce3;--ac:#2b4eff;--on:#fff;--sig:#ffb020;--ok:#0a8a5a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f161d;--sf:#18222c;--ink:#e8eef4;--mute:#93a1ae;--line:#2a3743;--ac:#7b93ff;--on:#0f161d;--sig:#ffc24d;--ok:#3ddc97}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input,textarea{font:inherit;color:inherit}:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:14px clamp(16px,4vw,48px);border-bottom:1px solid var(--line)}
+.logo{font-weight:800;font-size:1.4rem}.btn{border:0;border-radius:999px;padding:9px 18px;background:var(--ac);color:var(--on);font-weight:600;cursor:pointer}
+.btn.g{background:transparent;color:var(--ink);border:1px solid var(--line)}.btn.ok{background:var(--ok);color:#fff}.btn:disabled{opacity:.5}
+.wrap{padding:20px clamp(16px,4vw,48px) 60px;max-width:1200px;margin:0 auto}.login{max-width:440px;margin:7vh auto;padding:0 20px}
+.login h1{font-size:clamp(2rem,7vw,3.2rem);line-height:1;margin:0 0 10px}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.tabs .btn[aria-pressed=true]{background:var(--ink);color:var(--bg)}.err{color:#d12f4b;min-height:1.4em}.mute{color:var(--mute);font-size:.9rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:18px}
+.card,.panel{background:var(--sf);border:1px solid var(--line);border-radius:16px;padding:14px}.panel{margin-bottom:18px}
+.card{display:flex;flex-direction:column;gap:6px}.art{height:180px;border-radius:10px;background:var(--bg);display:grid;place-items:center;overflow:hidden}
+.art img{width:100%;height:100%;object-fit:contain}.card h3,.panel h2{margin:0}.row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;padding-top:8px}
+.price{font-weight:800;font-size:1.2rem}.f{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;align-items:end}
+input[type=text],input[type=number],input[type=tel],input[type=password],textarea{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg)}
+.alert{border:2px solid var(--sig);background:var(--sf);border-radius:14px;padding:14px;margin-bottom:12px}.st{font-size:.8rem;font-weight:600;padding:2px 10px;border-radius:999px;border:1px solid var(--line)}
+aside{position:fixed;top:0;right:0;bottom:0;width:min(400px,100%);background:var(--sf);border-left:1px solid var(--line);transform:translateX(100%);transition:transform .25s;padding:18px;display:flex;flex-direction:column;gap:8px;overflow:auto;z-index:20}
+aside.open{transform:none}.ln{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)}.ln button{border:0;background:none;color:var(--mute);cursor:pointer}
+.bot{background:var(--sf);border-left:4px solid var(--sig);border-radius:8px;padding:10px 14px;margin-top:10px;display:none}
+@media (prefers-reduced-motion:reduce){aside{transition:none}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+// ===== PASTE YOUR n8n PUBLIC (PRODUCTION) WEBHOOK URLS HERE =====
+var API  = "http://localhost:5678/webhook/handset";
+var CHAT = "https://YOUR-N8N-DOMAIN/webhook/handset-chat";
+// ================================================================
+var S = {role:null, token:"", me:null, products:[], orders:[], cart:{}, cartOpen:false, tab:"login", err:"", msg:"", seen:-1, mine:[]};
+var app = document.getElementById("app"), timer = null;
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function usd(n){return "$"+Number(n).toFixed(2)}
+var DELIVERY = 1;
+function v(id){var e=document.getElementById(id);return e?e.value.trim():""}
+async function api(action, data){
+  try{
+    var r = await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({action:action,token:S.token},data||{}))});
+    return await r.json();
+  }catch(e){return {ok:false,error:"Cannot reach the store server. Check the n8n URL and that the workflow is active."}}
+}
+async function loadProducts(){var r=await api("products");if(r.ok)S.products=r.products}
+async function loadOrders(){
+  var r = await api("orders"); if(!r.ok) return;
+  var n = r.orders.filter(function(o){return o.status==="new"}).length;
+  if(S.seen>=0 && n>S.seen){try{new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=").play()}catch(e){}}
+  var sig=JSON.stringify(r.orders), changed=sig!==S.sig; S.sig=sig;
+  S.seen=n; S.orders=r.orders; document.title=(n?"("+n+") ":"")+"Handset — Admin"; if(changed) render();
+}
+function afterLogin(r,role){
+  if(!r.ok){S.err=r.error;return render()}
+  S.role=role;S.token=r.token;S.me=r.me||null;S.err="";
+  loadProducts().then(function(){render()});
+  if(role==="admin"){loadOrders();timer=setInterval(loadOrders,15000)} else loadMine();
+}
+async function loadMine(){var r=await api("myOrders");if(r.ok){S.mine=r.orders;render()}}
+function logout(){clearInterval(timer);S.role=null;S.token="";S.me=null;S.cart={};S.cartOpen=false;S.msg="";S.seen=-1;document.title="Handset — Phone Store";render()}
+
+function render(){
+  if(!S.role) return loginUi();
+  var keep={},focus=document.activeElement&&document.activeElement.id;
+  ["pn","pp","pd","cn","cph","ca"].forEach(function(id){var e=document.getElementById(id);if(e)keep[id]=e.value});
+  var admin=S.role==="admin";
+  app.innerHTML='<header><div class="logo">Handset</div><div>'+(admin?'<span class="st">Admin</span> ':'<button class="btn" id="cartBtn">Cart ('+count()+')</button> ')+'<button class="btn g" id="out">Log out</button></div></header><div class="wrap">'+
+   (admin?adminUi():minePanel())+'<h2>'+(admin?"Your products":"Phones")+'</h2><div class="grid">'+
+   (S.products.length?S.products.map(card).join(""):'<p class="mute">No phones yet.</p>')+'</div></div>'+(admin?"":cartUi());
+  bind();
+  Object.keys(keep).forEach(function(id){var e=document.getElementById(id);if(e)e.value=keep[id]});
+  if(focus){var fe=document.getElementById(focus);if(fe&&fe.focus)fe.focus()}
+}
+function loginUi(){
+  var f=function(id,l,t,a){return '<label class="mute" for="'+id+'">'+l+'</label><input type="'+t+'" id="'+id+'" autocomplete="'+a+'">'};
+  var t=S.tab, body=t==="login"?f("le","Email","text","email")+f("lw","Password","password","current-password")+'<p><button class="btn" id="go">Log in</button></p>'
+   :t==="reg"?f("rn","Full name","text","name")+f("re","Email","text","email")+f("rp","Phone number","tel","tel")+f("rw","Password (8+ characters)","password","new-password")+'<p><button class="btn" id="go">Create account</button></p>'
+   :f("ae","Admin email","text","email")+f("aw","Admin password","password","current-password")+'<p><button class="btn" id="go">Admin log in</button></p>';
+  app.innerHTML='<div class="login"><h1>Handset</h1><p class="mute">Phones at fair prices. Delivery is a flat '+usd(DELIVERY)+' per order.</p><div class="tabs">'+
+   [["login","Customer login"],["reg","Sign up"],["admin","Admin"]].map(function(x){return '<button class="btn g" data-t="'+x[0]+'" aria-pressed="'+(t===x[0])+'">'+x[1]+'</button>'}).join("")+'</div>'+body+'<div class="err" role="alert">'+esc(S.err)+'</div></div>';
+  app.querySelectorAll("[data-t]").forEach(function(b){b.onclick=function(){S.tab=b.dataset.t;S.err="";loginUi()}});
+  document.getElementById("go").onclick=async function(){
+    this.disabled=true;
+    if(t==="login")afterLogin(await api("login",{email:v("le"),password:document.getElementById("lw").value}),"user");
+    else if(t==="reg")afterLogin(await api("register",{name:v("rn"),email:v("re"),phone:v("rp"),password:document.getElementById("rw").value}),"user");
+    else afterLogin(await api("adminLogin",{email:v("ae"),password:document.getElementById("aw").value}),"admin");
+  };
+}
+function card(p){
+  var admin=S.role==="admin";
+  return '<article class="card"><div class="art">'+(p.image?'<img alt="'+esc(p.name)+'" src="'+esc(p.image)+'">':'<span class="mute">No photo</span>')+'</div><h3>'+esc(p.name)+'</h3><div class="mute">'+esc(p.desc)+'</div><div class="row"><span class="price">'+usd(p.price)+'</span>'+
+   (admin?'<span><button class="btn g" data-price="'+esc(p.id)+'">Price</button> <button class="btn g" data-del="'+esc(p.id)+'">Delete</button></span>':'<button class="btn" data-add="'+esc(p.id)+'">Add to cart</button>')+'</div></article>';
+}
+function adminUi(){
+  var fresh=S.orders.filter(function(o){return o.status==="new"}), rest=S.orders.filter(function(o){return o.status!=="new"});
+  return (fresh.length?'<h2>Orders to pack</h2>'+fresh.map(function(o){return orderBox(o,true)}).join(""):"")+
+   '<div class="panel"><h2>Add a product</h2><div class="f"><div><label class="mute" for="pn">Name</label><input type="text" id="pn"></div><div><label class="mute" for="pp">Price (USD)</label><input type="number" id="pp" min="0" step="0.01"></div><div><label class="mute" for="pd">Details</label><input type="text" id="pd"></div><div><label class="mute" for="pi">Photo</label><input type="file" id="pi" accept="image/*"></div><button class="btn" id="padd">Add product</button></div><div class="err">'+esc(S.msg)+'</div></div>'+
+   (rest.length?'<div class="panel"><h2>Order history</h2>'+rest.map(function(o){return orderBox(o,false)}).join("")+'</div>':"");
+}
+function orderBox(o,big){
+  return '<div class="'+(big?"alert":"ln")+'" style="'+(big?"":"display:block")+'">'+(big?"<b>New — pack this order.</b> ":"")+'<strong>'+esc(o.name)+'</strong> <span class="st">'+esc(o.status)+'</span><br>'+
+   o.items.map(function(i){return i.qty+" × "+esc(i.name)}).join(", ")+'<br><span class="mute">Phone: '+esc(o.phone)+' · Email: '+esc(o.userEmail)+'<br>Address: '+esc(o.address)+'<br>Items '+usd(o.subtotal)+' + delivery '+usd(o.delivery)+' = <b>'+usd(o.total)+'</b></span>'+
+   (o.status==="new"?'<div style="margin-top:8px"><button class="btn ok" data-st="packed" data-o="'+esc(o.id)+'">Details confirmed — mark packed</button></div>':"")+
+   (o.status==="packed"?'<div style="margin-top:8px"><button class="btn" data-st="delivered" data-o="'+esc(o.id)+'">Mark delivered</button></div>':"")+'</div>';
+}
+function assistantUi(){
+  return '<div class="panel"><h2>Ask the assistant</h2><div class="f"><input type="text" id="q" placeholder="Best camera under $600?" aria-label="Ask the assistant"><button class="btn" id="ask">Ask</button></div><div class="bot" id="bot" role="status"></div></div>';
+}
+function minePanel(){
+  return S.mine.length?'<div class="panel"><h2>Your orders</h2>'+S.mine.map(function(o){return '<div class="ln"><span>'+esc(new Date(o.createdAt).toLocaleDateString())+' · '+usd(o.total)+'</span><span class="st">'+esc(o.status)+'</span></div>'}).join("")+'</div>':"";
+}
+function count(){return Object.keys(S.cart).reduce(function(s,k){return s+S.cart[k]},0)}
+function prod(id){return S.products.filter(function(p){return p.id===id})[0]}
+function cartUi(){
+  var keys=Object.keys(S.cart).filter(prod), sub=keys.reduce(function(s,k){return s+prod(k).price*S.cart[k]},0), me=S.me||{};
+  return '<aside id="cart" class="'+(S.cartOpen?"open":"")+'"><h2>Your cart</h2>'+(keys.map(function(k){return '<div class="ln"><span>'+S.cart[k]+' × '+esc(prod(k).name)+'</span><span>'+usd(prod(k).price*S.cart[k])+' <button data-rm="'+esc(k)+'">Remove</button></span></div>'}).join("")||'<p class="mute">Your cart is empty.</p>')+
+   '<div class="ln"><span>Items</span><span>'+usd(sub)+'</span></div><div class="ln"><span>Delivery</span><span>'+usd(keys.length?DELIVERY:0)+'</span></div><div class="ln"><strong>Total</strong><strong>'+usd(keys.length?sub+DELIVERY:0)+'</strong></div>'+
+   '<label class="mute" for="cn">Full name</label><input type="text" id="cn" value="'+esc(me.name)+'"><label class="mute" for="cph">Phone</label><input type="tel" id="cph" value="'+esc(me.phone)+'"><label class="mute" for="ca">Delivery address</label><textarea id="ca" rows="3"></textarea>'+
+   '<label class="mute"><input type="checkbox" id="cc"> I confirm my address and phone are correct</label><button class="btn" id="place" '+(keys.length?"":"disabled")+'>Place order</button><div class="err" role="status">'+esc(S.msg)+'</div><button class="btn g" id="close">Keep shopping</button></aside>';
+}
+function resize(file){return new Promise(function(res,rej){var r=new FileReader();r.onload=function(){var im=new Image();im.onload=function(){var m=Math.min(1,500/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=im.width*m;c.height=im.height*m;c.getContext("2d").drawImage(im,0,0,c.width,c.height);res(c.toDataURL("image/jpeg",.75))};im.onerror=rej;im.src=r.result};r.onerror=rej;r.readAsDataURL(file)})}
+function bind(){
+  var q=function(s){return app.querySelector(s)}, all=function(s,f){app.querySelectorAll(s).forEach(f)};
+  q("#out").onclick=logout;
+  if(q("#cartBtn"))q("#cartBtn").onclick=function(){S.cartOpen=true;render()};
+  if(q("#close"))q("#close").onclick=function(){S.cartOpen=false;render()};
+  all("[data-add]",function(b){b.onclick=function(){S.cart[b.dataset.add]=(S.cart[b.dataset.add]||0)+1;S.cartOpen=true;S.msg="";render()}});
+  all("[data-rm]",function(b){b.onclick=function(){delete S.cart[b.dataset.rm];render()}});
+  all("[data-del]",function(b){b.onclick=async function(){if(confirm("Delete this product?")){await api("productDelete",{id:b.dataset.del});await loadProducts();render()}}});
+  all("[data-price]",function(b){b.onclick=async function(){var n=parseFloat(prompt("New price in USD:"));if(n>=0){await api("productPrice",{id:b.dataset.price,price:n});await loadProducts();render()}}});
+  all("[data-st]",function(b){b.onclick=async function(){await api("orderStatus",{id:b.dataset.o,status:b.dataset.st});loadOrders()}});
+  if(q("#padd"))q("#padd").onclick=async function(){
+    var f=document.getElementById("pi").files[0],img="";
+    try{if(f)img=await resize(f)}catch(e){S.msg="Could not read that photo.";return render()}
+    var r=await api("productAdd",{name:v("pn"),price:v("pp"),desc:v("pd"),image:img});
+    S.msg=r.ok?"":r.error;await loadProducts();render();
+  };
+  if(q("#place"))q("#place").onclick=async function(){
+    if(!v("cn")||!v("cph")||!v("ca")){S.msg="Enter your name, phone and delivery address.";return render()}
+    if(!document.getElementById("cc").checked){S.msg="Tick the box to confirm your details.";return render()}
+    this.disabled=true;
+    var r=await api("order",{name:v("cn"),phone:v("cph"),address:v("ca"),items:Object.keys(S.cart).map(function(k){return {id:k,qty:S.cart[k]}})});
+    if(r.ok){S.cart={};S.cartOpen=false;S.msg="";loadMine();render();alert(r.message+" Total: "+usd(r.total))} else {S.msg=r.error;render()}
+  };
+  if(q("#ask"))q("#ask").onclick=async function(){
+    var bot=document.getElementById("bot");bot.style.display="block";bot.textContent="Thinking…";
+    try{var r=await (await fetch(CHAT,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:v("q")})})).json();bot.textContent=r.answer||"The assistant could not answer."}
+    catch(e){bot.textContent="The assistant is unavailable right now."}
+  };
+}
+render();
+</script>
+</body>
+</html>
